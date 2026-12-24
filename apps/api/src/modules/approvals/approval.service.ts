@@ -1,24 +1,22 @@
-import { eq } from "drizzle-orm";
+import { Prisma } from "@prisma/client";
 import { ResolveApprovalInput, SOCKET_EVENTS } from "@relayflow/shared";
-import { db } from "../../db/index.js";
-import { approvalRequests } from "../../db/schema.js";
+import { prisma } from "../../db/index.js";
 import { enqueueWorkflowJob } from "../../queue/workflow.queue.js";
 import { emitRunEvent } from "../../realtime/socket.js";
 import { workflowService } from "../workflows/workflow.service.js";
 
 export class ApprovalService {
   async listPendingApprovals() {
-    return db
-      .select()
-      .from(approvalRequests)
-      .where(eq(approvalRequests.status, "PENDING"));
+    return prisma.approvalRequest.findMany({
+      where: { status: "PENDING" },
+      orderBy: { createdAt: "desc" },
+    });
   }
 
   async resolveApproval(approvalId: string, input: ResolveApprovalInput) {
-    const [approval] = await db
-      .select()
-      .from(approvalRequests)
-      .where(eq(approvalRequests.id, approvalId));
+    const approval = await prisma.approvalRequest.findUnique({
+      where: { id: approvalId },
+    });
 
     if (!approval) {
       throw new Error(`Approval request ${approvalId} not found`);
@@ -28,16 +26,17 @@ export class ApprovalService {
       throw new Error(`Approval request is already ${approval.status}`);
     }
 
-    const [updatedApproval] = await db
-      .update(approvalRequests)
-      .set({
+    const updatedApproval = await prisma.approvalRequest.update({
+      where: { id: approvalId },
+      data: {
         status: input.decision,
-        editedPayload: input.editedPayload ?? null,
+        editedPayload: input.editedPayload
+          ? (input.editedPayload as Prisma.InputJsonValue)
+          : Prisma.JsonNull,
         feedback: input.feedback ?? null,
         resolvedAt: new Date(),
-      })
-      .where(eq(approvalRequests.id, approvalId))
-      .returning();
+      },
+    });
 
     emitRunEvent(approval.runId, SOCKET_EVENTS.APPROVAL_RESOLVED, updatedApproval);
 

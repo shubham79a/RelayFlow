@@ -2,7 +2,7 @@ import http from "node:http";
 import express from "express";
 import cors from "cors";
 import { env } from "./config/env.js";
-import { pool } from "./db/index.js";
+import { prisma } from "./db/index.js";
 import { initSocketServer } from "./realtime/socket.js";
 import { startWorkflowWorker } from "./queue/workflow.worker.js";
 import { redisConnection, workflowQueue } from "./queue/workflow.queue.js";
@@ -16,7 +16,7 @@ app.use(express.json());
 
 app.get("/health", async (_req, res) => {
   try {
-    await pool.query("SELECT 1");
+    await prisma.$queryRaw`SELECT 1`;
     const redisPing = await redisConnection.ping();
     res.json({
       status: "ok",
@@ -52,7 +52,7 @@ async function shutdown(signal: string) {
   await worker.close();
   await workflowQueue.close();
   await redisConnection.quit();
-  await pool.end();
+  await prisma.$disconnect();
   httpServer.close(() => {
     process.exit(0);
   });

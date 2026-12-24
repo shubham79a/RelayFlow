@@ -1,37 +1,29 @@
-import { desc, eq, asc } from "drizzle-orm";
 import {
   canTransitionWorkflow,
   CreateWorkflowRunInput,
   SOCKET_EVENTS,
   WorkflowStatus,
 } from "@relayflow/shared";
-import { db } from "../../db/index.js";
-import { approvalRequests, runSteps, workflowRuns } from "../../db/schema.js";
+import { prisma } from "../../db/index.js";
 import { enqueueWorkflowJob } from "../../queue/workflow.queue.js";
 import { emitRunEvent } from "../../realtime/socket.js";
 
 export class WorkflowService {
   async listRuns() {
-    return db.select().from(workflowRuns).orderBy(desc(workflowRuns.createdAt)).limit(50);
+    return prisma.workflowRun.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    });
   }
 
   async getRunById(runId: string) {
-    const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, runId));
-    if (!run) return null;
-
-    const steps = await db
-      .select()
-      .from(runSteps)
-      .where(eq(runSteps.runId, runId))
-      .orderBy(asc(runSteps.stepIndex));
-
-    const approvals = await db
-      .select()
-      .from(approvalRequests)
-      .where(eq(approvalRequests.runId, runId))
-      .orderBy(desc(approvalRequests.createdAt));
-
-    return { ...run, steps, approvals };
+    return prisma.workflowRun.findUnique({
+      where: { id: runId },
+      include: {
+        steps: { orderBy: { stepIndex: "asc" } },
+        approvals: { orderBy: { createdAt: "desc" } },
+      },
+    });
   }
 
   async createRun(input: CreateWorkflowRunInput) {
@@ -39,14 +31,13 @@ export class WorkflowService {
       input.title?.trim() ||
       input.goal.trim().slice(0, 60) + (input.goal.trim().length > 60 ? "..." : "");
 
-    const [run] = await db
-      .insert(workflowRuns)
-      .values({
+    const run = await prisma.workflowRun.create({
+      data: {
         title,
         goal: input.goal.trim(),
         status: "QUEUED",
-      })
-      .returning();
+      },
+    });
 
     await enqueueWorkflowJob({ runId: run.id, action: "START" });
     emitRunEvent(run.id, SOCKET_EVENTS.RUN_UPDATED, run);
@@ -55,7 +46,7 @@ export class WorkflowService {
   }
 
   async transitionStatus(runId: string, nextStatus: WorkflowStatus, errorMessage?: string) {
-    const [existing] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, runId));
+    const existing = await prisma.workflowRun.findUnique({ where: { id: runId } });
     if (!existing) {
       throw new Error(`Workflow run ${runId} not found`);
     }
@@ -64,15 +55,13 @@ export class WorkflowService {
       throw new Error(`Invalid state transition: ${existing.status} -> ${nextStatus}`);
     }
 
-    const [updated] = await db
-      .update(workflowRuns)
-      .set({
+    const updated = await prisma.workflowRun.update({
+      where: { id: runId },
+      data: {
         status: nextStatus,
         errorMessage: errorMessage ?? existing.errorMessage,
-        updatedAt: new Date(),
-      })
-      .where(eq(workflowRuns.id, runId))
-      .returning();
+      },
+    });
 
     emitRunEvent(runId, SOCKET_EVENTS.RUN_UPDATED, updated);
     return updated;
@@ -80,10 +69,10 @@ export class WorkflowService {
 
   async cancelRun(runId: string) {
     const updated = await this.transitionStatus(runId, "CANCELLED");
-    await db
-      .update(approvalRequests)
-      .set({ status: "CANCELLED", resolvedAt: new Date() })
-      .where(eq(approvalRequests.runId, runId));
+    await prisma.approvalRequest.updateMany({
+      where: { runId, status: "PENDING" },
+      data: { status: "CANCELLED", resolvedAt: new Date() },
+    });
     return updated;
   }
 }

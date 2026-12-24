@@ -8,18 +8,18 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio"
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio"
   },
   "dependencies": {
+    "@prisma/client": "^6.3.1",
     "@relayflow/shared": "workspace:*",
     "bullmq": "^5.34.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
-    "drizzle-orm": "^0.38.3",
     "express": "^4.21.2",
     "ioredis": "^5.4.2",
-    "pg": "^8.13.1",
     "socket.io": "^4.8.1",
     "zod": "^3.24.1"
   },
@@ -27,8 +27,7 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.2",
-    "@types/pg": "^8.11.10",
-    "drizzle-kit": "^0.30.1",
+    "prisma": "^6.3.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

@@ -1,0 +1,121 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkflowStatus {
+  QUEUED
+  RUNNING
+  WAITING_APPROVAL
+  APPROVED
+  REJECTED
+  COMPLETED
+  FAILED
+  CANCELLED
+
+  @@map("workflow_status")
+}
+
+enum StepType {
+  PLAN
+  TOOL_READ
+  TOOL_WRITE
+  SYSTEM
+
+  @@map("step_type")
+}
+
+enum StepStatus {
+  PENDING
+  RUNNING
+  WAITING_APPROVAL
+  COMPLETED
+  FAILED
+  SKIPPED
+
+  @@map("step_status")
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+
+  @@map("approval_status")
+}
+
+model WorkflowRun {
+  id               String         @id @default(uuid()) @db.Uuid
+  title            String
+  goal             String
+  status           WorkflowStatus @default(QUEUED)
+  currentStepIndex Int            @default(0) @map("current_step_index")
+  totalTokens      Int            @default(0) @map("total_tokens")
+  estimatedCostUsd String         @default("0.0000") @map("estimated_cost_usd")
+  errorMessage     String?        @map("error_message")
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  steps           RunStep[]
+  approvals       ApprovalRequest[]
+  idempotencyKeys IdempotencyKey[]
+
+  @@map("workflow_runs")
+}
+
+model RunStep {
+  id            String     @id @default(uuid()) @db.Uuid
+  runId         String     @map("run_id") @db.Uuid
+  stepIndex     Int        @map("step_index")
+  type          StepType
+  status        StepStatus @default(PENDING)
+  toolName      String?    @map("tool_name")
+  reasoning     String?
+  inputPayload  Json?      @map("input_payload")
+  outputPayload Json?      @map("output_payload")
+  durationMs    Int?       @map("duration_ms")
+  tokensUsed    Int        @default(0) @map("tokens_used")
+  createdAt     DateTime   @default(now()) @map("created_at")
+  completedAt   DateTime?  @map("completed_at")
+
+  run       WorkflowRun       @relation(fields: [runId], references: [id], onDelete: Cascade)
+  approvals ApprovalRequest[]
+
+  @@map("run_steps")
+}
+
+model ApprovalRequest {
+  id              String         @id @default(uuid()) @db.Uuid
+  runId           String         @map("run_id") @db.Uuid
+  stepId          String         @map("step_id") @db.Uuid
+  toolName        String         @map("tool_name")
+  proposedPayload Json           @map("proposed_payload")
+  editedPayload   Json?          @map("edited_payload")
+  status          ApprovalStatus @default(PENDING)
+  feedback        String?
+  resolvedAt      DateTime?      @map("resolved_at")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  run  WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  step RunStep     @relation(fields: [stepId], references: [id], onDelete: Cascade)
+
+  @@map("approval_requests")
+}
+
+model IdempotencyKey {
+  id            String   @id @default(uuid()) @db.Uuid
+  key           String   @unique
+  runId         String   @map("run_id") @db.Uuid
+  toolName      String   @map("tool_name")
+  resultPayload Json?    @map("result_payload")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  run WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@map("idempotency_keys")
+}
