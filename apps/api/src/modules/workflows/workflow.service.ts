@@ -31,6 +31,7 @@ export class WorkflowService {
       input.title?.trim() ||
       input.goal.trim().slice(0, 60) + (input.goal.trim().length > 60 ? "..." : "");
 
+    // 1. Save run in Postgres
     const run = await prisma.workflowRun.create({
       data: {
         title,
@@ -39,7 +40,9 @@ export class WorkflowService {
       },
     });
 
+    // 2. Push job into Redis (BullMQ) so it runs in the background
     await enqueueWorkflowJob({ runId: run.id, action: "START" });
+    // 3. Tell connected browsers a new run exists
     emitRunEvent(run.id, SOCKET_EVENTS.RUN_UPDATED, run);
 
     return run;
