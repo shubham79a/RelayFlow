@@ -1,0 +1,16 @@
+{
+  "name": "relayflow",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev:api": "pnpm --filter @relayflow/api dev",
+    "dev:web": "pnpm --filter @relayflow/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "db:push": "pnpm --filter @relayflow/api db:push",
+    "db:studio": "pnpm --filter @relayflow/api db:studio"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}
