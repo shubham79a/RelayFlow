@@ -12,6 +12,12 @@ const EnvSchema = z.object({
     .string()
     .default("postgresql://relayflow:relayflow_dev_password@localhost:5433/relayflow"),
   REDIS_URL: z.string().default("redis://localhost:6379"),
+
+  // Subtask 2.2: External Tool Connectors (empty -> deterministic sandbox mode)
+  GITHUB_TOKEN: z.string().optional().default(""),
+  GITHUB_DEFAULT_OWNER: z.string().optional().default("relayflow"),
+  GITHUB_DEFAULT_REPO: z.string().optional().default("demo-app"),
+  SLACK_WEBHOOK_URL: z.string().optional().default(""),
 });
 
 export const env = EnvSchema.parse(process.env);

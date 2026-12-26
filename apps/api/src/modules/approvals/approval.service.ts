@@ -3,6 +3,7 @@ import { ResolveApprovalInput, SOCKET_EVENTS } from "@relayflow/shared";
 import { prisma } from "../../db/index.js";
 import { enqueueWorkflowJob } from "../../queue/workflow.queue.js";
 import { emitRunEvent } from "../../realtime/socket.js";
+import { toolRegistry } from "../tools/registry.js";
 import { workflowService } from "../workflows/workflow.service.js";
 
 export class ApprovalService {
@@ -47,14 +48,23 @@ export class ApprovalService {
     const nextRunStatus = input.decision === "APPROVED" ? "APPROVED" : "REJECTED";
     const resolvedAt = new Date();
 
+    let validatedEditedPayload: Record<string, unknown> | undefined = input.editedPayload;
+    if (
+      input.decision === "APPROVED" &&
+      input.editedPayload &&
+      toolRegistry.has(existing.toolName)
+    ) {
+      validatedEditedPayload = toolRegistry.validateInput(existing.toolName, input.editedPayload);
+    }
+
     const { updatedApproval, updatedRun } = await prisma.$transaction(async (tx) => {
       // Atomic compare-and-set: only one caller can transition PENDING -> APPROVED/REJECTED
       const claimed = await tx.approvalRequest.updateMany({
         where: { id: approvalId, status: "PENDING" },
         data: {
           status: input.decision,
-          editedPayload: input.editedPayload
-            ? (input.editedPayload as Prisma.InputJsonValue)
+          editedPayload: validatedEditedPayload
+            ? (validatedEditedPayload as Prisma.InputJsonValue)
             : Prisma.JsonNull,
           feedback: input.feedback ?? null,
           resolvedAt,

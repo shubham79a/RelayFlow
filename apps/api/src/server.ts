@@ -8,6 +8,7 @@ import { startWorkflowWorker } from "./queue/workflow.worker.js";
 import { redisConnection, workflowQueue } from "./queue/workflow.queue.js";
 import { workflowRouter } from "./modules/workflows/workflow.routes.js";
 import { approvalRouter } from "./modules/approvals/approval.routes.js";
+import { toolRouter } from "./modules/tools/tool.routes.js";
 
 const app = express();
 
@@ -33,6 +34,7 @@ app.get("/health", async (_req, res) => {
 
 app.use("/api/workflows", workflowRouter);
 app.use("/api/approvals", approvalRouter);
+app.use("/api/tools", toolRouter);
 
 app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error("[API Error]", err);
