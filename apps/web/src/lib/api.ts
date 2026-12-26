@@ -11,10 +11,12 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
 export interface WorkflowRunDTO {
   id: string;
+  workspaceId: string;
   title: string;
   goal: string;
   status: WorkflowStatus;
   currentStepIndex: number;
+  maxSteps: number;
   totalTokens: number;
   estimatedCostUsd: string;
   errorMessage: string | null;
@@ -28,6 +30,7 @@ export interface RunStepDTO {
   stepIndex: number;
   type: StepType;
   status: StepStatus;
+  stateVersion: number;
   toolName: string | null;
   reasoning: string | null;
   inputPayload: Record<string, unknown> | null;
@@ -47,6 +50,7 @@ export interface ApprovalRequestDTO {
   editedPayload: Record<string, unknown> | null;
   status: ApprovalStatus;
   feedback: string | null;
+  expiresAt: string | null;
   resolvedAt: string | null;
   createdAt: string;
 }

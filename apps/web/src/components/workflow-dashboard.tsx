@@ -24,6 +24,7 @@ function statusBadgeVariant(status: WorkflowStatus): BadgeProps["variant"] {
     case "APPROVED":
       return "success";
     case "WAITING_APPROVAL":
+    case "NEEDS_RECONCILIATION":
       return "warning";
     case "FAILED":
     case "REJECTED":
@@ -311,7 +312,8 @@ export function WorkflowDashboard() {
                             variant={
                               step.status === "COMPLETED"
                                 ? "success"
-                                : step.status === "WAITING_APPROVAL"
+                                : step.status === "WAITING_APPROVAL" ||
+                                    step.status === "UNKNOWN_OUTCOME"
                                   ? "warning"
                                   : step.status === "FAILED"
                                     ? "danger"

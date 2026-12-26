@@ -6,8 +6,16 @@ import { redisConnection, WORKFLOW_QUEUE_NAME, WorkflowJobData } from "./workflo
 import { emitRunEvent } from "../realtime/socket.js";
 import { workflowService } from "../modules/workflows/workflow.service.js";
 
+const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
+
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002"
+  );
 }
 
 async function handleStart(runId: string, goal: string): Promise<void> {
@@ -31,6 +39,7 @@ async function handleStart(runId: string, goal: string): Promise<void> {
     where: { id: planStep.id },
     data: {
       status: "COMPLETED",
+      stateVersion: { increment: 1 },
       outputPayload: { plan: ["Fetch context (READ)", "Draft action & request approval (WRITE)"] },
       durationMs: 600,
       completedAt: new Date(),
@@ -58,6 +67,7 @@ async function handleStart(runId: string, goal: string): Promise<void> {
     where: { id: readStep.id },
     data: {
       status: "COMPLETED",
+      stateVersion: { increment: 1 },
       outputPayload: { summary: "Context gathered successfully (Phase 1 stub)." },
       durationMs: 700,
       completedAt: new Date(),
@@ -91,11 +101,75 @@ async function handleStart(runId: string, goal: string): Promise<void> {
       toolName: "postExternalUpdate",
       proposedPayload,
       status: "PENDING",
+      expiresAt: new Date(Date.now() + APPROVAL_TTL_MS),
     },
+  });
+
+  await prisma.workflowRun.update({
+    where: { id: runId },
+    data: { currentStepIndex: 3 },
   });
 
   await workflowService.transitionStatus(runId, "WAITING_APPROVAL");
   emitRunEvent(runId, SOCKET_EVENTS.APPROVAL_REQUESTED, approval);
+}
+
+/**
+ * Acquires a pre-flight IN_FLIGHT idempotency lock before calling an external API.
+ * If a crash occurred mid-execution (key already IN_FLIGHT or UNKNOWN_OUTCOME),
+ * we fail closed to NEEDS_RECONCILIATION instead of risking duplicate side effects.
+ */
+async function acquireExecutionLock(
+  idempotencyKey: string,
+  runId: string,
+  toolName: string
+): Promise<
+  | { state: "ACQUIRED" }
+  | { state: "ALREADY_SUCCEEDED"; result: unknown }
+  | { state: "RECONCILIATION_REQUIRED"; reason: string }
+> {
+  try {
+    await prisma.idempotencyKey.create({
+      data: {
+        key: idempotencyKey,
+        runId,
+        toolName,
+        status: "IN_FLIGHT",
+      },
+    });
+    return { state: "ACQUIRED" };
+  } catch (err) {
+    if (!isUniqueConstraintError(err)) throw err;
+
+    const existing = await prisma.idempotencyKey.findUnique({
+      where: { key: idempotencyKey },
+    });
+    if (!existing) throw err;
+
+    if (existing.status === "SUCCEEDED") {
+      return { state: "ALREADY_SUCCEEDED", result: existing.resultPayload };
+    }
+
+    if (existing.status === "FAILED_RETRYABLE") {
+      const reclaimed = await prisma.idempotencyKey.updateMany({
+        where: { key: idempotencyKey, status: "FAILED_RETRYABLE" },
+        data: { status: "IN_FLIGHT" },
+      });
+      if (reclaimed.count === 1) {
+        return { state: "ACQUIRED" };
+      }
+    }
+
+    await prisma.idempotencyKey.update({
+      where: { key: idempotencyKey },
+      data: { status: "UNKNOWN_OUTCOME" },
+    });
+
+    return {
+      state: "RECONCILIATION_REQUIRED",
+      reason: `Previous attempt left key ${idempotencyKey} in ${existing.status}; failing closed to prevent duplicate side effects.`,
+    };
+  }
 }
 
 async function handleApprove(runId: string, approvalId: string): Promise<void> {
@@ -107,41 +181,61 @@ async function handleApprove(runId: string, approvalId: string): Promise<void> {
   if (!approval) return;
 
   const idempotencyKey = `approval:${approval.id}:${approval.toolName}`;
-  const existingKey = await prisma.idempotencyKey.findUnique({
-    where: { key: idempotencyKey },
-  });
+  const lock = await acquireExecutionLock(idempotencyKey, runId, approval.toolName);
 
-  let executionResult: Record<string, unknown>;
-
-  if (existingKey) {
-    executionResult = {
-      deduplicated: true,
-      cachedResult: existingKey.resultPayload,
-    };
-  } else {
-    const finalPayload = approval.editedPayload ?? approval.proposedPayload;
-    await sleep(500);
-    executionResult = {
-      executed: true,
-      tool: approval.toolName,
-      payload: finalPayload,
-      timestamp: new Date().toISOString(),
-    };
-
-    await prisma.idempotencyKey.create({
+  if (lock.state === "ALREADY_SUCCEEDED") {
+    const updatedStep = await prisma.runStep.update({
+      where: { id: approval.stepId },
       data: {
-        key: idempotencyKey,
-        runId,
-        toolName: approval.toolName,
-        resultPayload: executionResult as Prisma.InputJsonValue,
+        status: "COMPLETED",
+        stateVersion: { increment: 1 },
+        outputPayload: { deduplicated: true, cachedResult: lock.result } as Prisma.InputJsonValue,
+        completedAt: new Date(),
       },
     });
+    emitRunEvent(runId, SOCKET_EVENTS.STEP_UPDATED, updatedStep);
+    await workflowService.transitionStatus(runId, "COMPLETED");
+    return;
   }
+
+  if (lock.state === "RECONCILIATION_REQUIRED") {
+    const uncertainStep = await prisma.runStep.update({
+      where: { id: approval.stepId },
+      data: {
+        status: "UNKNOWN_OUTCOME",
+        stateVersion: { increment: 1 },
+        outputPayload: { reconciliationRequired: true, reason: lock.reason },
+        completedAt: new Date(),
+      },
+    });
+    emitRunEvent(runId, SOCKET_EVENTS.STEP_UPDATED, uncertainStep);
+    await workflowService.transitionStatus(runId, "NEEDS_RECONCILIATION", lock.reason);
+    return;
+  }
+
+  const finalPayload = approval.editedPayload ?? approval.proposedPayload;
+  await sleep(500);
+
+  const executionResult: Record<string, unknown> = {
+    executed: true,
+    tool: approval.toolName,
+    payload: finalPayload,
+    timestamp: new Date().toISOString(),
+  };
+
+  await prisma.idempotencyKey.update({
+    where: { key: idempotencyKey },
+    data: {
+      status: "SUCCEEDED",
+      resultPayload: executionResult as Prisma.InputJsonValue,
+    },
+  });
 
   const updatedStep = await prisma.runStep.update({
     where: { id: approval.stepId },
     data: {
       status: "COMPLETED",
+      stateVersion: { increment: 1 },
       outputPayload: executionResult as Prisma.InputJsonValue,
       durationMs: 500,
       completedAt: new Date(),
@@ -164,6 +258,7 @@ async function handleReject(runId: string, approvalId: string): Promise<void> {
       where: { id: approval.stepId },
       data: {
         status: "SKIPPED",
+        stateVersion: { increment: 1 },
         outputPayload: { rejected: true, feedback: approval.feedback ?? "Rejected by user" },
         completedAt: new Date(),
       },

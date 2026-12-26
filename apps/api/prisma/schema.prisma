@@ -16,6 +16,7 @@ enum WorkflowStatus {
   COMPLETED
   FAILED
   CANCELLED
+  NEEDS_RECONCILIATION
 
   @@map("workflow_status")
 }
@@ -36,6 +37,7 @@ enum StepStatus {
   COMPLETED
   FAILED
   SKIPPED
+  UNKNOWN_OUTCOME
 
   @@map("step_status")
 }
@@ -49,14 +51,25 @@ enum ApprovalStatus {
   @@map("approval_status")
 }
 
+enum IdempotencyStatus {
+  IN_FLIGHT
+  SUCCEEDED
+  FAILED_RETRYABLE
+  UNKNOWN_OUTCOME
+
+  @@map("idempotency_status")
+}
+
 model WorkflowRun {
   id               String         @id @default(uuid()) @db.Uuid
+  workspaceId      String         @default("demo") @map("workspace_id")
   title            String
   goal             String
   status           WorkflowStatus @default(QUEUED)
   currentStepIndex Int            @default(0) @map("current_step_index")
+  maxSteps         Int            @default(10) @map("max_steps")
   totalTokens      Int            @default(0) @map("total_tokens")
-  estimatedCostUsd String         @default("0.0000") @map("estimated_cost_usd")
+  estimatedCostUsd String         @default("0.000000") @map("estimated_cost_usd")
   errorMessage     String?        @map("error_message")
   createdAt        DateTime       @default(now()) @map("created_at")
   updatedAt        DateTime       @updatedAt @map("updated_at")
@@ -65,6 +78,7 @@ model WorkflowRun {
   approvals       ApprovalRequest[]
   idempotencyKeys IdempotencyKey[]
 
+  @@index([workspaceId, createdAt])
   @@map("workflow_runs")
 }
 
@@ -74,6 +88,7 @@ model RunStep {
   stepIndex     Int        @map("step_index")
   type          StepType
   status        StepStatus @default(PENDING)
+  stateVersion  Int        @default(1) @map("state_version")
   toolName      String?    @map("tool_name")
   reasoning     String?
   inputPayload  Json?      @map("input_payload")
@@ -98,6 +113,7 @@ model ApprovalRequest {
   editedPayload   Json?          @map("edited_payload")
   status          ApprovalStatus @default(PENDING)
   feedback        String?
+  expiresAt       DateTime?      @map("expires_at")
   resolvedAt      DateTime?      @map("resolved_at")
   createdAt       DateTime       @default(now()) @map("created_at")
 
@@ -108,12 +124,14 @@ model ApprovalRequest {
 }
 
 model IdempotencyKey {
-  id            String   @id @default(uuid()) @db.Uuid
-  key           String   @unique
-  runId         String   @map("run_id") @db.Uuid
-  toolName      String   @map("tool_name")
-  resultPayload Json?    @map("result_payload")
-  createdAt     DateTime @default(now()) @map("created_at")
+  id            String            @id @default(uuid()) @db.Uuid
+  key           String            @unique
+  runId         String            @map("run_id") @db.Uuid
+  toolName      String            @map("tool_name")
+  status        IdempotencyStatus @default(IN_FLIGHT)
+  resultPayload Json?             @map("result_payload")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
 
   run WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
 

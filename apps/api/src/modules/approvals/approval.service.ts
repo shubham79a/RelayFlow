@@ -13,48 +13,78 @@ export class ApprovalService {
     });
   }
 
+  /**
+   * Atomically resolves a PENDING approval request inside a DB transaction.
+   * Prevents double-clicks or concurrent tab requests from enqueuing duplicate resume jobs.
+   */
   async resolveApproval(approvalId: string, input: ResolveApprovalInput) {
-    const approval = await prisma.approvalRequest.findUnique({
+    const existing = await prisma.approvalRequest.findUnique({
       where: { id: approvalId },
     });
 
-    if (!approval) {
+    if (!existing) {
       throw new Error(`Approval request ${approvalId} not found`);
     }
 
-    if (approval.status !== "PENDING") {
-      throw new Error(`Approval request is already ${approval.status}`);
+    if (existing.expiresAt && existing.expiresAt.getTime() < Date.now()) {
+      await prisma.$transaction(async (tx) => {
+        const expired = await tx.approvalRequest.updateMany({
+          where: { id: approvalId, status: "PENDING" },
+          data: { status: "CANCELLED", resolvedAt: new Date() },
+        });
+        if (expired.count > 0) {
+          await workflowService.transitionStatusInTx(
+            tx,
+            existing.runId,
+            "FAILED",
+            "Approval request expired before resolution"
+          );
+        }
+      });
+      throw new Error("Approval request has expired");
     }
 
-    const updatedApproval = await prisma.approvalRequest.update({
-      where: { id: approvalId },
-      data: {
-        status: input.decision,
-        editedPayload: input.editedPayload
-          ? (input.editedPayload as Prisma.InputJsonValue)
-          : Prisma.JsonNull,
-        feedback: input.feedback ?? null,
-        resolvedAt: new Date(),
-      },
+    const nextRunStatus = input.decision === "APPROVED" ? "APPROVED" : "REJECTED";
+    const resolvedAt = new Date();
+
+    const { updatedApproval, updatedRun } = await prisma.$transaction(async (tx) => {
+      // Atomic compare-and-set: only one caller can transition PENDING -> APPROVED/REJECTED
+      const claimed = await tx.approvalRequest.updateMany({
+        where: { id: approvalId, status: "PENDING" },
+        data: {
+          status: input.decision,
+          editedPayload: input.editedPayload
+            ? (input.editedPayload as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
+          feedback: input.feedback ?? null,
+          resolvedAt,
+        },
+      });
+
+      if (claimed.count === 0) {
+        throw new Error("Approval request was already resolved");
+      }
+
+      const updatedRun = await workflowService.transitionStatusInTx(
+        tx,
+        existing.runId,
+        nextRunStatus
+      );
+      const updatedApproval = await tx.approvalRequest.findUniqueOrThrow({
+        where: { id: approvalId },
+      });
+
+      return { updatedApproval, updatedRun };
     });
 
-    emitRunEvent(approval.runId, SOCKET_EVENTS.APPROVAL_RESOLVED, updatedApproval);
+    emitRunEvent(updatedApproval.runId, SOCKET_EVENTS.APPROVAL_RESOLVED, updatedApproval);
+    emitRunEvent(updatedApproval.runId, SOCKET_EVENTS.RUN_UPDATED, updatedRun);
 
-    if (input.decision === "APPROVED") {
-      await workflowService.transitionStatus(approval.runId, "APPROVED");
-      await enqueueWorkflowJob({
-        runId: approval.runId,
-        action: "RESUME_AFTER_APPROVAL",
-        approvalId: approval.id,
-      });
-    } else {
-      await workflowService.transitionStatus(approval.runId, "REJECTED");
-      await enqueueWorkflowJob({
-        runId: approval.runId,
-        action: "REPLAN_AFTER_REJECTION",
-        approvalId: approval.id,
-      });
-    }
+    await enqueueWorkflowJob({
+      runId: updatedApproval.runId,
+      action: input.decision === "APPROVED" ? "RESUME_AFTER_APPROVAL" : "REPLAN_AFTER_REJECTION",
+      approvalId: updatedApproval.id,
+    });
 
     return updatedApproval;
   }

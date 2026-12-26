@@ -62,6 +62,34 @@ Most AI demos fail in production for 5 specific reasons that this project direct
 
 ---
 
+## 2B. How Multi-Service Tasking Works (Tool Registry & Agent Loop)
+
+Instead of hardcoding separate workflows for GitHub, Slack, Email, or Stripe, RelayFlow uses a **plug-and-play Tool Registry** combined with a **BullMQ Agent Loop**:
+
+### 1. Plug-and-Play Tool Registry
+Every external integration is a small, independent connector registered with 4 standard properties:
+* **`name`**: Unique identifier (e.g., `github_get_issues`, `stripe_get_payment`, `slack_post_message`, `email_send`).
+* **`description`**: Plain-English explanation telling the LLM *when* to use the tool.
+* **`schema` (Zod)**: Strict input validation (e.g., `{ to, subject, body }`).
+* **`riskLevel`**:
+  * **`READ`** (safe: fetching data, searching docs) → **Auto-runs** in the background.
+  * **`WRITE`** (side-effecting: posting, sending email, refunding, updating DB) → **Pauses** at `WAITING_APPROVAL` for human review.
+
+### 2. Cross-Service Agent Loop (Example)
+Suppose a user submits: *"Check support ticket #104, look up their payment in Stripe, post a summary in `#support-alerts` on Slack, and email them a refund confirmation—ask me before sending the email."*
+
+1. **Turn 1:** Worker sends the goal + all registered tools to the LLM → LLM picks `tickets_get_by_id` (`READ`) → Worker auto-runs it and saves the output.
+2. **Turn 2:** Worker feeds the ticket context back to the LLM → LLM picks `stripe_get_payment` (`READ`) → Worker auto-runs it and saves the payment status.
+3. **Turn 3:** LLM picks `slack_post_message` (`WRITE`) → Worker **pauses** and creates an `ApprovalRequest` → User approves → Worker posts to Slack and enqueues the next turn.
+4. **Turn 4:** LLM picks `email_send` (`WRITE`) → Worker **pauses** → User reviews/edits the email draft and clicks **Approve** → Worker sends the email (guarded by an `IdempotencyKey`) and marks the run `COMPLETED`.
+
+### 3. Why This Stays Modular
+* **Zero engine changes:** The workflow service, approval service, queue, and UI never need to know which external apps exist.
+* **Drop-in connectors:** Adding a new service (e.g., Jira or Notion) only requires adding one new tool file and registering it.
+* **Sandbox + Live modes:** Each tool can run in safe mock/sandbox mode for portfolio demos or live mode with real API tokens.
+
+---
+
 ## 3. Tech Stack
 
 Designed to leverage modern full-stack TypeScript + distributed systems patterns:
@@ -77,8 +105,8 @@ Designed to leverage modern full-stack TypeScript + distributed systems patterns
 * **Real-Time Transport:** **Socket.IO** (or SSE) for live timeline updates and instant HITL approval cards
 
 ### Database & Auth
-* **Primary DB:** **PostgreSQL** with **Drizzle ORM** (or Prisma)
-  * Stores `workflows`, `workflow_runs`, `run_steps`, `approval_requests`, `idempotency_keys`, and `audit_logs`.
+* **Primary DB:** **PostgreSQL** with **Prisma ORM**
+  * Stores `workflow_runs`, `run_steps`, `approval_requests`, and `idempotency_keys`.
 * **Auth & RBAC:** Clerk or NextAuth (Auth.js) with workspace/user isolation
 
 ### AI & Observability Layer
